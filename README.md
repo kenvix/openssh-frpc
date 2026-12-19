@@ -1,6 +1,6 @@
-# OpenSSH FrpX
+# MoeNetSSH
 
-This derivative of Portable OpenSSH 10.6p2 integrates FrpX peer lookup and source penalty reporting. See [FRPX.md](FRPX.md) for installation and configuration.
+MoeNetSSH is based on Portable OpenSSH 10.6p2. It authenticates FrpX peer lookups and reports active source penalties to frpc. See [FRPX.md](FRPX.md) for installation and configuration.
 
 ## Portable OpenSSH
 

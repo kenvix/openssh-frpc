@@ -1349,6 +1349,12 @@ process_server_config_line_depth(ServerOptions *options, char *line,
 			servconf_add_hostcert(filename, linenum, options, arg);
 		break;
 
+	case sFrpcSocket:
+		charptr = &options->frpc_socket;
+		goto parse_filename;
+	case sFrpcKeyFile:
+		charptr = &options->frpc_key_file;
+		goto parse_filename;
 	case sPidFile:
 		charptr = &options->pid_file;
  parse_filename:
@@ -4376,6 +4382,8 @@ dump_config(ServerOptions *o)
 	dump_cfg_fmtint(sRefuseConnection, o->refuse_connection);
 
 	/* string arguments */
+	dump_cfg_string(sFrpcSocket, o->frpc_socket);
+	dump_cfg_string(sFrpcKeyFile, o->frpc_key_file);
 	dump_cfg_string(sPidFile, o->pid_file);
 	dump_cfg_string(sModuliFile, o->moduli_file);
 	dump_cfg_string(sXAuthLocation, o->xauth_location);

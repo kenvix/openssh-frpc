@@ -8,8 +8,10 @@ configured privilege-separation user and directory must exist.
 
 import argparse
 import contextlib
+import hmac
 import os
 from pathlib import Path
+import secrets
 import shutil
 import signal
 import socket
@@ -35,10 +37,14 @@ def wait_until(predicate, description):
 
 
 class MockProxy:
-    def __init__(self, path, lookup_reply=b"OK 203.0.113.42 2345\n"):
+    def __init__(self, path, key, lookup_reply=b"OK 203.0.113.42 2345\n", reply_key=None):
         self.path = path
+        self.key = key
+        self.reply_key = key if reply_key is None else reply_key
         self.lookup_reply = lookup_reply
         self.requests = []
+        self.replies_sent = []
+        self.errors = []
         self.stopped = threading.Event()
 
     def __enter__(self):
@@ -60,22 +66,44 @@ class MockProxy:
                 return
             with conn:
                 conn.settimeout(0.5)
-                request = b""
                 try:
-                    while b"\n" not in request and len(request) < 256:
-                        data = conn.recv(256 - len(request))
-                        if not data:
-                            break
-                        request += data
+                    challenge = os.urandom(32)
+                    conn.sendall(challenge)
+                    request_mac = self.read_exact(conn, 32)
+                    request = bytearray()
+                    while not request.endswith(b"\n") and len(request) < 256:
+                        request.extend(self.read_exact(conn, 1))
+                    request = bytes(request)
+                    if not request.endswith(b"\n"):
+                        raise ValueError("unterminated request")
+                    expected = hmac.digest(self.key, challenge + request, "sha256")
+                    if not hmac.compare_digest(request_mac, expected):
+                        raise ValueError("invalid request authentication")
                     self.requests.append(request)
                     if request.startswith(b"LOOKUP "):
-                        conn.sendall(self.lookup_reply)
+                        reply = self.lookup_reply
                     elif request.startswith(b"BAN "):
-                        conn.sendall(b"QUEUED\n")
+                        reply = b"QUEUED\n"
                     else:
-                        conn.sendall(b"ERR\n")
-                except OSError:
+                        reply = b"ERR\n"
+                    reply_mac = hmac.digest(
+                        self.reply_key, challenge + request_mac + reply, "sha256"
+                    )
+                    conn.sendall(reply_mac + reply)
+                    self.replies_sent.append(reply)
+                except (OSError, EOFError, ValueError) as exc:
+                    self.errors.append(str(exc))
                     continue
+
+    @staticmethod
+    def read_exact(conn, length):
+        data = bytearray()
+        while len(data) < length:
+            part = conn.recv(length - len(data))
+            if not part:
+                raise EOFError("incomplete request")
+            data.extend(part)
+        return bytes(data)
 
     def __exit__(self, *_):
         self.stopped.set()
@@ -89,6 +117,11 @@ class FrpxTests(unittest.TestCase):
     def setUpClass(cls):
         cls.directory = Path(tempfile.mkdtemp(prefix="frpx-regress-"))
         cls.host_key = cls.directory / "host_key"
+        cls.ipc_key = secrets.token_hex(32).encode("ascii")
+        cls.ipc_key_file = cls.directory / "ipc_key"
+        fd = os.open(cls.ipc_key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as key_file:
+            key_file.write(cls.ipc_key)
         subprocess.run(
             [str(BUILD_DIR / "ssh-keygen"), "-q", "-t", "ed25519",
              "-N", "", "-f", str(cls.host_key)],
@@ -120,16 +153,15 @@ class FrpxTests(unittest.TestCase):
             f'HostKey "{self.host_key}"\n'
             f'SshdSessionPath "{BUILD_DIR / "sshd-session"}"\n'
             f'SshdAuthPath "{BUILD_DIR / "sshd-auth"}"\n'
+            + (f'FrpcSocket "{proxy}"\nFrpcKeyFile "{self.ipc_key_file}"\n'
+               if proxy is not None else "")
+            +
             "PidFile none\nLogLevel VERBOSE\n"
             "PasswordAuthentication no\nKbdInteractiveAuthentication no\n"
             "PubkeyAuthentication no\nPerSourcePenalties noauth:3s min:1s max:5s\n",
             encoding="utf-8",
         )
-        env = os.environ.copy()
-        env.pop("FRPX_SOCKET", None)
-        env.pop("FRPX_PEER", None)
-        if proxy is not None:
-            env["FRPX_SOCKET"] = str(proxy)
+        env = {key: value for key, value in os.environ.items() if not key.startswith("FRPX_")}
         with log.open("wb") as output:
             process = subprocess.Popen(
                 [str(BUILD_DIR / "sshd"), "-D", "-e", "-f", str(config)],
@@ -168,14 +200,14 @@ class FrpxTests(unittest.TestCase):
                 if not chunk:
                     break
                 data += chunk
-            self.assertTrue(data.startswith(b"SSH-2.0-"), repr(data))
+            self.assertEqual(data.splitlines()[0] if data else b"", b"SSH-2.0-MoeNetSSH_10.6")
             return client
         except BaseException:
             client.close()
             raise
 
     def test_proxy_peer_and_penalty(self):
-        with MockProxy(self.directory / "proxy.sock") as proxy:
+        with MockProxy(self.directory / "proxy.sock", self.ipc_key) as proxy:
             with self.server("proxy", proxy.path) as (port, log, _):
                 with self.banner(port) as client:
                     source_port = client.getsockname()[1]
@@ -188,6 +220,7 @@ class FrpxTests(unittest.TestCase):
                     f"LOOKUP 127.0.0.1 {source_port} 127.0.0.1 {port}\n".encode(),
                     proxy.requests,
                 )
+                self.assertEqual(proxy.errors, [])
 
     def test_direct_mode(self):
         with self.server("direct") as (port, log, _):
@@ -211,10 +244,19 @@ class FrpxTests(unittest.TestCase):
             self.assert_rejected(port, process)
 
     def test_invalid_lookup_fails_closed(self):
-        with MockProxy(self.directory / "invalid.sock", b"ERR\n") as proxy:
+        with MockProxy(self.directory / "invalid.sock", self.ipc_key, b"ERR\n") as proxy:
             with self.server("invalid", proxy.path) as (port, _, process):
                 self.assert_rejected(port, process)
                 self.assertTrue(any(request.startswith(b"LOOKUP ") for request in proxy.requests))
+                self.assertEqual(proxy.errors, [])
+
+    def test_wrong_key_reply_fails_closed(self):
+        with MockProxy(self.directory / "wrong-key.sock", self.ipc_key, reply_key=b"X" * 64) as proxy:
+            with self.server("wrong-key", proxy.path) as (port, _, process):
+                self.assert_rejected(port, process)
+                wait_until(lambda: bool(proxy.replies_sent), "authenticated reply")
+                self.assertEqual(proxy.replies_sent, [b"OK 203.0.113.42 2345\n"])
+                self.assertEqual(proxy.errors, [])
 
 
 if __name__ == "__main__":

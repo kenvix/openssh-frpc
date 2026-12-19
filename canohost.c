@@ -23,6 +23,9 @@
 
 #include <errno.h>
 #include <poll.h>
+#include <sys/stat.h>
+#include "digest.h"
+#include "hmac.h"
 #include <netdb.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,40 +53,120 @@ frpx_peer(int fd, struct sockaddr *sa, socklen_t *len)
 	return 0;
 }
 
+static unsigned char frpx_key[131];
+static size_t frpx_keylen;
+
+void
+frpx_configure(const char *path, const char *file)
+{
+	struct stat st;
+	FILE *fp;
+	size_t i;
+
+	unsetenv("FRPX_SOCKET");
+	unsetenv("FRPX_PEER");
+	if (path == NULL && file == NULL)
+		return;
+	if (path == NULL || file == NULL || *path != '/' ||
+	    strlen(path) >= sizeof(((struct sockaddr_un *)0)->sun_path))
+		fatal("FrpcSocket and FrpcKeyFile must be configured together");
+	if ((fp = fopen(file, "r")) == NULL || fstat(fileno(fp), &st) == -1 ||
+	    !S_ISREG(st.st_mode) || (st.st_mode & 0077) != 0 ||
+	    (st.st_uid != 0 && st.st_uid != geteuid()))
+		fatal("FrpcKeyFile requires a private regular file");
+	frpx_keylen = fread(frpx_key, 1, sizeof(frpx_key), fp);
+	if (ferror(fp) || fclose(fp) != 0)
+		fatal("Cannot read FrpcKeyFile");
+	if (frpx_keylen && frpx_key[frpx_keylen - 1] == '\n') {
+		frpx_keylen--;
+		if (frpx_keylen && frpx_key[frpx_keylen - 1] == '\r')
+			frpx_keylen--;
+	}
+	if (frpx_keylen < 32 || frpx_keylen > 128)
+		fatal("FrpcKeyFile must contain 32 to 128 printable ASCII bytes");
+	for (i = 0; i < frpx_keylen; i++)
+		if (frpx_key[i] < 33 || frpx_key[i] > 126)
+			fatal("Invalid FrpcKeyFile character");
+	if (setenv("FRPX_SOCKET", path, 1) == -1)
+		fatal("Cannot configure frpc socket");
+}
+
+static ssize_t
+frpx_read(int fd, void *buf, size_t size, double deadline)
+{
+	struct pollfd p = { .fd = fd, .events = POLLIN };
+	double left;
+	int r;
+
+	while ((left = deadline - monotime_double()) > 0) {
+		r = poll(&p, 1, (int)(left * 1000) + 1);
+		if (r < 0 && errno == EINTR)
+			continue;
+		if (r <= 0)
+			break;
+		return read(fd, buf, size);
+	}
+	return -1;
+}
+
 static int
 frpx_exchange(const char *path, const char *request, char *reply, size_t size)
 {
 	struct sockaddr_un sun;
-	struct pollfd p;
+	struct ssh_hmac_ctx *h = NULL;
+	unsigned char challenge[32], packet[192], response[112], tag[32];
+	double deadline = monotime_double() + 0.050;
 	ssize_t n;
 	size_t len = strlen(request), got = 0;
 	int fd, ret = -1;
 
 	memset(&sun, 0, sizeof(sun));
 	sun.sun_family = AF_UNIX;
-	if (*path != '/' || strlcpy(sun.sun_path, path,
+	if (len > sizeof(packet) - 32 || strlcpy(sun.sun_path, path,
 	    sizeof(sun.sun_path)) >= sizeof(sun.sun_path))
 		return -1;
 	if ((fd = socket(AF_UNIX, SOCK_STREAM, 0)) == -1)
 		return -1;
 	if (set_nonblock(fd) == -1 ||
-	    connect(fd, (struct sockaddr *)&sun, sizeof(sun)) == -1 ||
-	    write(fd, request, len) != (ssize_t)len)
+	    connect(fd, (struct sockaddr *)&sun, sizeof(sun)) == -1)
 		goto out;
-	p.fd = fd;
-	p.events = POLLIN;
-	while (got + 1 < size) {
-		if (poll(&p, 1, got ? 0 : 50) <= 0 ||
-		    (n = read(fd, reply + got, size - got - 1)) <= 0)
-			break;
+	while (got < sizeof(challenge)) {
+		n = frpx_read(fd, challenge + got, sizeof(challenge) - got, deadline);
+		if (n <= 0)
+			goto out;
 		got += n;
-		if (reply[got - 1] == '\n') {
-			reply[got - 1] = '\0';
-			ret = 0;
-			break;
-		}
 	}
+	h = ssh_hmac_start(SSH_DIGEST_SHA256);
+	if (h == NULL || ssh_hmac_init(h, frpx_key, frpx_keylen) != 0 ||
+	    ssh_hmac_update(h, challenge, sizeof(challenge)) != 0 ||
+	    ssh_hmac_update(h, request, len) != 0 ||
+	    ssh_hmac_final(h, packet, 32) != 0)
+		goto out;
+	memcpy(packet + 32, request, len);
+	if (write(fd, packet, len + 32) != (ssize_t)(len + 32))
+		goto out;
+	got = 0;
+	while (got < sizeof(response)) {
+		n = frpx_read(fd, response + got, sizeof(response) - got, deadline);
+		if (n <= 0)
+			goto out;
+		got += n;
+		if (got > 32 && response[got - 1] == '\n')
+			break;
+	}
+	if (got - 32 > size || response[got - 1] != '\n' ||
+	    ssh_hmac_init(h, NULL, 0) != 0 ||
+	    ssh_hmac_update(h, challenge, sizeof(challenge)) != 0 ||
+	    ssh_hmac_update(h, packet, 32) != 0 ||
+	    ssh_hmac_update(h, response + 32, got - 32) != 0 ||
+	    ssh_hmac_final(h, tag, sizeof(tag)) != 0 ||
+	    timingsafe_bcmp(tag, response, sizeof(tag)) != 0)
+		goto out;
+	memcpy(reply, response + 32, got - 32);
+	reply[got - 33] = '\0';
+	ret = 0;
  out:
+	ssh_hmac_free(h);
 	close(fd);
 	return ret;
 }

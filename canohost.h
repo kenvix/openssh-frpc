@@ -15,6 +15,7 @@
 #ifndef _CANOHOST_H
 #define _CANOHOST_H
 
+void frpx_configure(const char *, const char *);
 int frpx_accept(int);
 int frpx_restore(int);
 int frpx_peer(int, struct sockaddr *, socklen_t *);

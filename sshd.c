@@ -1562,6 +1562,9 @@ main(int ac, char **av)
 
 	/* Fill in default values for those options not explicitly set. */
 	fill_default_server_options(&options);
+	if (inetd_flag && options.frpc_socket != NULL)
+		fatal("FrpcSocket requires a dedicated listener");
+	frpx_configure(options.frpc_socket, options.frpc_key_file);
 
 	/* Check that options are sensible */
 	if (options.authorized_keys_command_user == NULL &&

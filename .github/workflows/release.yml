@@ -1,4 +1,4 @@
-name: OpenSSH FrpX
+name: MoeNetSSH
 on:
   push:
     tags: ['v*']
@@ -22,30 +22,46 @@ jobs:
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          $options = @('--prefix=/opt/openssh-frpc', '--sysconfdir=/etc/openssh-frpc')
+          $options = @('--prefix=/opt/moenetssh', '--sysconfdir=/etc/moenetssh')
+          $options += @('--with-pam','--with-libedit','--with-ldns','--enable-pkcs11','--enable-security-key','--with-security-key-builtin','--with-security-key-standalone','--with-zlib','--with-hardening')
+          $required = @('ENABLE_PKCS11','ENABLE_SK','ENABLE_SK_INTERNAL','USE_PAM','KRB5','GSSAPI','USE_LIBEDIT','HAVE_LDNS','WITH_OPENSSL')
           if ($IsMacOS) {
-            brew install autoconf automake openssl@3
+            brew install autoconf automake openssl@3 libfido2 ldns libedit krb5 pkgconf
+            $deps = @('openssl@3','libfido2','ldns','libedit','krb5') | ForEach-Object { brew --prefix $_ }
+            $env:PKG_CONFIG_PATH = ($deps | ForEach-Object { "$_/lib/pkgconfig" }) -join ':'
+            $env:CPPFLAGS = ($deps | ForEach-Object { "-I$_/include" }) -join ' '
+            $env:LDFLAGS = ($deps | ForEach-Object { "-L$_/lib" }) -join ' '
+            $env:PATH = "$($deps[-1])/bin:$env:PATH"
+            $options += "--with-kerberos5=$($deps[-1])"
             $ssl = brew --prefix openssl@3
             $options += @("--with-ssl-dir=$ssl", '--with-privsep-user=_sshd')
           } else {
             sudo apt-get update -qq
-            sudo apt-get install -y libssl-dev zlib1g-dev autoconf automake openssh-server
+            sudo apt-get install -y libssl-dev zlib1g-dev autoconf automake openssh-server libfido2-dev libpam0g-dev libkrb5-dev libselinux1-dev libaudit-dev libedit-dev libldns-dev pkg-config
+            $options += @('--with-kerberos5=/usr','--with-selinux','--with-audit=linux')
+            $required += @('USE_LINUX_AUDIT','WITH_SELINUX')
             sudo install -d -m 0755 /run/sshd
             $options += '--with-privsep-path=/run/sshd'
           }
           autoreconf
           ./configure @options
+          foreach ($feature in $required) {
+            if (!(Select-String -Path config.h -Pattern "^#define $feature( |$)" -Quiet)) { throw "Missing $feature" }
+          }
           make -j3
           ./sshd -V
+          ./ssh -Q cipher
+          ./ssh -Q kex
           if ($IsLinux) { sudo python3 regress/frpx.py --build-dir $PWD.Path }
           $dest = Join-Path $PWD.Path 'package'
           make install-nokeys "DESTDIR=$dest"
+          Copy-Item sk-libfido2.* -Destination "$dest/opt/moenetssh/libexec"
           Copy-Item LICENCE,FRPX.md -Destination $dest
-          tar -czf openssh-frpc-${{ matrix.platform }}.tar.gz -C $dest .
+          tar -czf moenetssh-${{ matrix.platform }}.tar.gz -C $dest .
       - uses: actions/upload-artifact@v4
         with:
-          name: openssh-frpc-${{ matrix.platform }}
-          path: openssh-frpc-*.tar.gz
+          name: moenetssh-${{ matrix.platform }}
+          path: moenetssh-*.tar.gz
           if-no-files-found: error
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -62,6 +78,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $files = (Get-ChildItem -File openssh-frpc-*.tar.gz).FullName
+          $files = (Get-ChildItem -File moenetssh-*.tar.gz).FullName
           if ($files.Count -ne 4) { throw 'Missing platform archive' }
-          gh release create $env:GITHUB_REF_NAME @files --repo $env:GITHUB_REPOSITORY --verify-tag --title "OpenSSH FrpX $env:GITHUB_REF_NAME" --notes "Portable OpenSSH 10.6p2 with FrpX peer lookup and source penalty reporting. See FRPX.md for setup."
+          gh release create $env:GITHUB_REF_NAME @files --repo $env:GITHUB_REPOSITORY --verify-tag --title "MoeNetSSH $env:GITHUB_REF_NAME" --notes "MoeNetSSH based on Portable OpenSSH 10.6p2, with authenticated FrpX peer lookup and source penalty reporting. See FRPX.md for setup."
