@@ -564,7 +564,7 @@ ssh_remote_hostname(struct ssh *ssh)
 	/* Get IP address of client. */
 	fromlen = sizeof(from);
 	memset(&from, 0, sizeof(from));
-	if (getpeername(ssh_packet_get_connection_in(ssh),
+	if (frpx_peer(ssh_packet_get_connection_in(ssh),
 	    (struct sockaddr *)&from, &fromlen) == -1) {
 		debug_f("getpeername failed: %.100s", strerror(errno));
 		return xstrdup(ntop);

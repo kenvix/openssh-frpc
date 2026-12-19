@@ -15,6 +15,11 @@
 #ifndef _CANOHOST_H
 #define _CANOHOST_H
 
+int frpx_accept(int);
+int frpx_restore(int);
+int frpx_peer(int, struct sockaddr *, socklen_t *);
+void frpx_ban(const char *);
+
 char		*get_peer_ipaddr(int);
 int		 get_peer_port(int);
 char		*get_local_ipaddr(int);

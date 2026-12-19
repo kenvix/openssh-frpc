@@ -22,6 +22,7 @@
 #include <arpa/inet.h>
 
 #include <errno.h>
+#include <poll.h>
 #include <netdb.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,6 +34,127 @@
 #include "log.h"
 #include "canohost.h"
 #include "misc.h"
+
+/* Only the dedicated sshd listener and its re-exec children set this. */
+static int forwarded_fd = -1;
+static struct sockaddr_storage forwarded;
+static socklen_t forwarded_len;
+
+int
+frpx_peer(int fd, struct sockaddr *sa, socklen_t *len)
+{
+	if (fd < 0 || fd != forwarded_fd)
+		return getpeername(fd, sa, len);
+	memcpy(sa, &forwarded, *len < forwarded_len ? *len : forwarded_len);
+	*len = forwarded_len;
+	return 0;
+}
+
+static int
+frpx_exchange(const char *path, const char *request, char *reply, size_t size)
+{
+	struct sockaddr_un sun;
+	struct pollfd p;
+	ssize_t n;
+	size_t len = strlen(request), got = 0;
+	int fd, ret = -1;
+
+	memset(&sun, 0, sizeof(sun));
+	sun.sun_family = AF_UNIX;
+	if (*path != '/' || strlcpy(sun.sun_path, path,
+	    sizeof(sun.sun_path)) >= sizeof(sun.sun_path))
+		return -1;
+	if ((fd = socket(AF_UNIX, SOCK_STREAM, 0)) == -1)
+		return -1;
+	if (set_nonblock(fd) == -1 ||
+	    connect(fd, (struct sockaddr *)&sun, sizeof(sun)) == -1 ||
+	    write(fd, request, len) != (ssize_t)len)
+		goto out;
+	p.fd = fd;
+	p.events = POLLIN;
+	while (got + 1 < size) {
+		if (poll(&p, 1, got ? 0 : 50) <= 0 ||
+		    (n = read(fd, reply + got, size - got - 1)) <= 0)
+			break;
+		got += n;
+		if (reply[got - 1] == '\n') {
+			reply[got - 1] = '\0';
+			ret = 0;
+			break;
+		}
+	}
+ out:
+	close(fd);
+	return ret;
+}
+
+int
+frpx_restore(int fd)
+{
+	const char *reply = getenv("FRPX_PEER");
+	char host[INET6_ADDRSTRLEN], port[6], extra;
+	struct addrinfo hints, *ai;
+
+	forwarded_fd = -1;
+	if (getenv("FRPX_SOCKET") == NULL)
+		return 0;
+	if (reply == NULL || sscanf(reply, "OK %45s %5[0-9]%c",
+	    host, port, &extra) != 2 || atoi(port) < 1 || atoi(port) > 65535)
+		return -1;
+	memset(&hints, 0, sizeof(hints));
+	hints.ai_socktype = SOCK_STREAM;
+	hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV;
+	if (getaddrinfo(host, port, &hints, &ai) != 0)
+		return -1;
+	if (ai->ai_addrlen <= sizeof(forwarded)) {
+		memcpy(&forwarded, ai->ai_addr, ai->ai_addrlen);
+		forwarded_len = ai->ai_addrlen;
+		forwarded_fd = fd;
+	}
+	freeaddrinfo(ai);
+	return forwarded_fd == -1 ? -1 : 0;
+}
+
+int
+frpx_accept(int fd)
+{
+	const char *path = getenv("FRPX_SOCKET");
+	char request[160], reply[80], *peer, *local;
+	int n;
+
+	forwarded_fd = -1;
+	if (path == NULL)
+		return 0;
+	peer = get_peer_ipaddr(fd);
+	if (strcmp(peer, "127.0.0.1") != 0 && strcmp(peer, "::1") != 0) {
+		free(peer);
+		return -1;
+	}
+	local = get_local_ipaddr(fd);
+	n = snprintf(request, sizeof(request), "LOOKUP %s %d %s %d\n",
+	    peer, get_peer_port(fd), local, get_local_port(fd));
+	free(peer);
+	free(local);
+	if (n <= 0 || (size_t)n >= sizeof(request) ||
+	    frpx_exchange(path, request, reply, sizeof(reply)) == -1 ||
+	    setenv("FRPX_PEER", reply, 1) == -1)
+		return -1;
+	return frpx_restore(fd);
+}
+
+void
+frpx_ban(const char *addr)
+{
+	const char *path = getenv("FRPX_SOCKET");
+	char request[80], reply[32];
+
+	if (path == NULL)
+		return;
+	snprintf(request, sizeof(request), "BAN %s\n", addr);
+	if (frpx_exchange(path, request, reply, sizeof(reply)) == -1 ||
+	    strcmp(reply, "QUEUED") != 0)
+		error("frpc did not queue ban for %s", addr);
+}
 
 void
 ipv64_normalise_mapped(struct sockaddr_storage *addr, socklen_t *len)
@@ -79,7 +201,7 @@ get_socket_address(int sock, int remote, int flags)
 	memset(&addr, 0, sizeof(addr));
 
 	if (remote) {
-		if (getpeername(sock, (struct sockaddr *)&addr, &addrlen) != 0)
+		if (frpx_peer(sock, (struct sockaddr *)&addr, &addrlen) != 0)
 			return NULL;
 	} else {
 		if (getsockname(sock, (struct sockaddr *)&addr, &addrlen) != 0)
@@ -173,7 +295,7 @@ get_sock_port(int sock, int local)
 			return 0;
 		}
 	} else {
-		if (getpeername(sock, (struct sockaddr *)&from, &fromlen) == -1) {
+		if (frpx_peer(sock, (struct sockaddr *)&from, &fromlen) == -1) {
 			debug("getpeername failed: %.100s", strerror(errno));
 			return -1;
 		}

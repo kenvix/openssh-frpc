@@ -249,7 +249,7 @@ child_register(int pipefd, int sockfd)
 	if ((child->config = sshbuf_fromb(config)) == NULL)
 		fatal_f("sshbuf_fromb failed");
 	/* record peer address, if available */
-	if (getpeername(sockfd, sa, &addrlen) == 0 &&
+	if (frpx_peer(sockfd, sa, &addrlen) == 0 &&
 	   addr_sa_to_xaddr(sa, addrlen, &child->addr) == 0)
 		child->have_addr = 1;
 	/* format peer address string for logs */
@@ -1138,7 +1138,8 @@ server_accept_loop(int *sock_in, int *sock_out, int *newsock, int *config_s,
 					usleep(100 * 1000);
 				continue;
 			}
-			if (unset_nonblock(*newsock) == -1) {
+			if (frpx_accept(*newsock) == -1 ||
+			    unset_nonblock(*newsock) == -1) {
 				close(*newsock);
 				continue;
 			}

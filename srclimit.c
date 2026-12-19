@@ -88,7 +88,7 @@ srclimit_peer_addr(int sock, struct xaddr *addr)
 	socklen_t addrlen = sizeof(storage);
 	struct sockaddr *sa = (struct sockaddr *)&storage;
 
-	if (getpeername(sock, sa, &addrlen) != 0)
+	if (frpx_peer(sock, sa, &addrlen) != 0)
 		return 1;	/* not remote socket? */
 	if (addr_sa_to_xaddr(sa, addrlen, addr) != 0)
 		return 1;	/* unknown address family? */
@@ -432,8 +432,11 @@ srclimit_penalise(struct xaddr *addr, int penalty_type)
 	if ((existing = RB_INSERT(penalties_by_addr, by_addr,
 	    penalty)) == NULL) {
 		/* penalty didn't previously exist */
-		if (penalty_secs > penalty_cfg.penalty_min)
+		if (penalty_secs > penalty_cfg.penalty_min) {
 			penalty->active = 1;
+			if (addr_ntop(addr, addrnetmask, sizeof(addrnetmask)) == 0)
+				frpx_ban(addrnetmask);
+		}
 		if (RB_INSERT(penalties_by_expiry, by_expiry, penalty) != NULL)
 			fatal_f("internal error: %s penalty tables corrupt", t);
 		do_log2_f(penalty->active ?
@@ -460,6 +463,8 @@ srclimit_penalise(struct xaddr *addr, int penalty_type)
 		logit_f("%s: activating %s penalty of %.3f seconds for %s",
 		    addrnetmask, t, existing->expiry - now, reason);
 		existing->active = 1;
+		if (addr_ntop(addr, addrnetmask, sizeof(addrnetmask)) == 0)
+			frpx_ban(addrnetmask);
 	}
 	existing->reason = penalty->reason;
 	free(penalty);

@@ -1,4 +1,8 @@
-# Portable OpenSSH
+# OpenSSH FrpX
+
+This derivative of Portable OpenSSH 10.6p2 integrates FrpX peer lookup and source penalty reporting. See [FRPX.md](FRPX.md) for installation and configuration.
+
+## Portable OpenSSH
 
 [![C/C++ CI](../../actions/workflows/c-cpp.yml/badge.svg)](../../actions/workflows/c-cpp.yml)
 [![VM CI](../../actions/workflows/vm.yml/badge.svg)](../../actions/workflows/vm.yml)

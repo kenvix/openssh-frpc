@@ -1,9 +1,7 @@
 name: OpenBSD
 
 on:
-  push:
-    branches: [ master ]
-    paths: [ '**.c', '**.h', '**.sh', '.github/workflows/upstream.yml' ]
+  workflow_dispatch:
 
 jobs:
   selfhosted:

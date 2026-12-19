@@ -1,0 +1,67 @@
+name: OpenSSH FrpX
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, platform: linux-amd64}
+          - {os: ubuntu-24.04-arm, platform: linux-arm64}
+          - {os: macos-15, platform: macos-arm64}
+          - {os: macos-15-intel, platform: macos-amd64}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build portable OpenSSH
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $options = @('--prefix=/opt/openssh-frpc', '--sysconfdir=/etc/openssh-frpc')
+          if ($IsMacOS) {
+            brew install autoconf automake openssl@3
+            $ssl = brew --prefix openssl@3
+            $options += @("--with-ssl-dir=$ssl", '--with-privsep-user=_sshd')
+          } else {
+            sudo apt-get update -qq
+            sudo apt-get install -y libssl-dev zlib1g-dev autoconf automake openssh-server
+            sudo install -d -m 0755 /run/sshd
+            $options += '--with-privsep-path=/run/sshd'
+          }
+          autoreconf
+          ./configure @options
+          make -j3
+          ./sshd -V
+          if ($IsLinux) { sudo python3 regress/frpx.py --build-dir $PWD.Path }
+          $dest = Join-Path $PWD.Path 'package'
+          make install-nokeys "DESTDIR=$dest"
+          Copy-Item LICENCE,FRPX.md -Destination $dest
+          tar -czf openssh-frpc-${{ matrix.platform }}.tar.gz -C $dest .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openssh-frpc-${{ matrix.platform }}
+          path: openssh-frpc-*.tar.gz
+          if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Publish archives
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $files = (Get-ChildItem -File openssh-frpc-*.tar.gz).FullName
+          if ($files.Count -ne 4) { throw 'Missing platform archive' }
+          gh release create $env:GITHUB_REF_NAME @files --repo $env:GITHUB_REPOSITORY --verify-tag --title "OpenSSH FrpX $env:GITHUB_REF_NAME" --notes "Portable OpenSSH 10.6p2 with FrpX peer lookup and source penalty reporting. See FRPX.md for setup."
