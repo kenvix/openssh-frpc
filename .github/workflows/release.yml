@@ -7,10 +7,13 @@ permissions:
   contents: read
 jobs:
   build:
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
         include:
+          - {os: ubuntu-22.04, platform: ubuntu22-amd64}
           - {os: ubuntu-24.04, platform: linux-amd64}
           - {os: ubuntu-24.04-arm, platform: linux-arm64}
           - {os: macos-15, platform: macos-arm64}
@@ -26,7 +29,10 @@ jobs:
           $options += @('--with-pam','--with-libedit','--with-ldns','--enable-pkcs11','--enable-security-key','--with-security-key-builtin','--with-security-key-standalone','--with-zlib','--with-hardening')
           $required = @('ENABLE_PKCS11','ENABLE_SK','ENABLE_SK_INTERNAL','USE_PAM','KRB5','GSSAPI','USE_LIBEDIT','HAVE_LDNS','WITH_OPENSSL')
           if ($IsMacOS) {
-            brew install autoconf automake openssl@3 libfido2 ldns libedit krb5 pkgconf
+            $env:HOMEBREW_NO_AUTO_UPDATE = '1'
+            $env:HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK = '1'
+            $env:HOMEBREW_NO_INSTALL_UPGRADE = '1'
+            brew install --overwrite autoconf automake openssl@3 libfido2 ldns libedit krb5 pkgconf
             $deps = @('openssl@3','libfido2','ldns','libedit','krb5') | ForEach-Object { brew --prefix $_ }
             $env:PKG_CONFIG_PATH = ($deps | ForEach-Object { "$_/lib/pkgconfig" }) -join ':'
             $env:CPPFLAGS = ($deps | ForEach-Object { "-I$_/include" }) -join ' '
@@ -63,21 +69,21 @@ jobs:
           name: moenetssh-${{ matrix.platform }}
           path: moenetssh-*.tar.gz
           if-no-files-found: error
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          merge-multiple: true
-      - name: Publish archives
+      - name: Publish this platform
+        if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          $files = (Get-ChildItem -File moenetssh-*.tar.gz).FullName
-          if ($files.Count -ne 4) { throw 'Missing platform archive' }
-          gh release create $env:GITHUB_REF_NAME @files --repo $env:GITHUB_REPOSITORY --verify-tag --title "MoeNetSSH $env:GITHUB_REF_NAME" --notes "MoeNetSSH based on Portable OpenSSH 10.6p2, with authenticated FrpX peer lookup and source penalty reporting. See FRPX.md for setup."
+          $tag = $env:GITHUB_REF_NAME
+          gh release view $tag --json tagName 2>$null
+          if ($LASTEXITCODE) {
+            gh release create $tag --verify-tag --title "MoeNetSSH $tag" --notes "Portable OpenSSH 10.6p2 with authenticated FrpX integration. Platform archives are published as builds finish. See FRPX.md for setup."
+            if ($LASTEXITCODE) {
+              Start-Sleep -Seconds 5
+              gh release view $tag --json tagName
+              if ($LASTEXITCODE) { throw 'Release unavailable' }
+            }
+          }
+          gh release upload $tag moenetssh-${{ matrix.platform }}.tar.gz --clobber

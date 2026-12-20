@@ -1,6 +1,6 @@
 # MoeNetSSH
 
-MoeNetSSH 基于 Portable OpenSSH 10.6p2，配合 FrpX 1.3.0 使用。Linux 软件包面向 Ubuntu 24.04，启用 Linux Audit 和 SELinux，需要系统账户 `sshd` 和目录 `/run/sshd`。macOS 软件包使用 Homebrew 的 `openssl@3` 和系统账户 `_sshd`。
+MoeNetSSH 基于 Portable OpenSSH 10.6p2，配合 FrpX 1.3.0 使用。Linux 软件包面向 Ubuntu 24.04，另提供 Ubuntu 22.04 amd64 版本，启用 Linux Audit 和 SELinux，需要系统账户 `sshd` 和目录 `/run/sshd`。macOS 软件包使用 Homebrew 的 `openssl@3` 和系统账户 `_sshd`。
 
 两个平台均编译 OpenSSL、zlib、PAM、Kerberos 5、GSSAPI、PKCS#11、内置和独立 FIDO2 提供程序、libedit 与 ldns。请安装相应的运行库。
 
