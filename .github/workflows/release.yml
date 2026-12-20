@@ -4,6 +4,10 @@ on:
     tags: ['v*']
   workflow_dispatch:
     inputs:
+      intel_artifact_run:
+        description: Publish the macOS Intel archive from an earlier release run
+        required: false
+        type: string
       intel_tag:
         description: Rebuild only macOS Intel for this published tag
         type: string
@@ -11,7 +15,29 @@ on:
 permissions:
   contents: read
 jobs:
+  publish-intel:
+    if: inputs.intel_artifact_run && startsWith(inputs.intel_tag, 'v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Publish the existing Intel archive
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ inputs.intel_artifact_run }}
+          TAG: ${{ inputs.intel_tag }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:RUN_ID -notmatch '^[0-9]+$') { throw 'Invalid run ID' }
+          $run = gh api "repos/$env:GH_REPO/actions/runs/$env:RUN_ID" | ConvertFrom-Json
+          if ($run.path -ne '.github/workflows/release.yml' -or $run.event -ne 'workflow_dispatch' -or $run.head_repository.full_name -ne $env:GH_REPO -or $run.head_branch -ne 'main') { throw 'Expected a release workflow on main' }
+          gh run download $env:RUN_ID --name moenetssh-macos-amd64
+          gh release upload $env:TAG moenetssh-macos-amd64.tar.gz --clobber
   build:
+    if: ${{ !inputs.intel_artifact_run }}
     permissions:
       contents: write
     strategy:
@@ -123,5 +149,5 @@ jobs:
               if ($LASTEXITCODE) { throw 'Release unavailable' }
             }
           }
-          $assets = (Get-ChildItem -File -Path 'moenetssh-*.tar.gz','moenetssh_*.deb').FullName
+          $assets = @(Get-ChildItem -File -Path 'moenetssh-*.tar.gz','moenetssh_*.deb' | ForEach-Object FullName)
           gh release upload $tag @assets --clobber
