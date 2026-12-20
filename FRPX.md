@@ -1,12 +1,18 @@
 # MoeNetSSH
 
-MoeNetSSH 基于 Portable OpenSSH 10.6p2，配合 FrpX 1.3.0 使用。Linux 软件包面向 Ubuntu 24.04，另提供 Ubuntu 22.04 amd64 版本，启用 Linux Audit 和 SELinux，需要系统账户 `sshd` 和目录 `/run/sshd`。macOS 软件包使用 Homebrew 的 `openssl@3` 和系统账户 `_sshd`。
+MoeNetSSH 基于 Portable OpenSSH 10.6p2，配合 FrpX 1.3.0 使用。Linux 软件包启用 Linux Audit 和 SELinux，需要系统账户 `sshd` 和目录 `/run/sshd`。macOS 软件包使用 Homebrew 的 `openssl@3` 和系统账户 `_sshd`。
 
 两个平台均编译 OpenSSL、zlib、PAM、Kerberos 5、GSSAPI、PKCS#11、内置和独立 FIDO2 提供程序、libedit 与 ldns。请安装相应的运行库。
 
-## Ubuntu 安装与升级
+## Debian 和 Ubuntu 安装与升级
 
-从 Release 选择匹配 Ubuntu 版本和 CPU 架构的 `.deb`。在文件所在目录执行 `sudo apt install ./moenetssh_版本_架构.deb`。升级时指定新版本的文件即可。可用 `dpkg-query -W moenetssh` 查看已安装的版本。
+| 发行版 | 架构 |
+| --- | --- |
+| Debian 12、13 | amd64、arm64 |
+| Ubuntu 22.04 | amd64 |
+| Ubuntu 24.04、26.04 | amd64、arm64 |
+
+从 Release 选择匹配发行版、系统版本和 CPU 架构的 `.deb`。在文件所在目录执行 `sudo apt install ./moenetssh_版本_架构.deb`。升级时指定新版本的文件即可。可用 `dpkg-query -W moenetssh` 查看已安装的版本。
 
 软件包将程序安装到 `/opt/moenetssh`，服务单元安装到 `/usr/lib/systemd/system`。系统的 openssh-server 提供 PAM 配置和特权分离账户。管理员在 `/etc/moenetssh` 维护本站配置，示例位于 `/usr/share/doc/moenetssh/examples`。安装时保留原 SSH 服务，不自动启用新监听端口。升级时仅重新加载正在运行的 MoeNetSSH 服务。
 

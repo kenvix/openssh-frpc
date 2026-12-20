@@ -1,0 +1,58 @@
+name: Debian and Ubuntu 26.04 packages
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        type: string
+        required: true
+        description: MoeNetSSH release tag
+permissions:
+  contents: read
+jobs:
+  package:
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        image: ['ubuntu:26.04', 'debian:12', 'debian:13']
+    runs-on: ${{ matrix.os }}
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          path: builder
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          ref: ${{ env.TAG }}
+          path: source
+      - name: Build distribution package
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:TAG -notmatch '^v[0-9]+\.[0-9]+p[0-9]+-moenet\.[0-9]+$') { throw 'Invalid tag' }
+          docker build --build-arg "DIST=${{ matrix.image }}" -t moenetssh-builder -f builder/packaging/Dockerfile builder/packaging
+          docker run --rm -v "${PWD}/source:/src" -v "${PWD}/builder:/builder:ro" -w /src moenetssh-builder python3 /builder/packaging/compile.py $env:TAG
+      - name: Publish package
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $deb = (Get-Item source/moenetssh_*.deb).FullName
+          gh release view $env:TAG --json tagName 2>$null
+          if ($LASTEXITCODE) {
+            gh release create $env:TAG --verify-tag --title "MoeNetSSH $env:TAG" --notes "MoeNetSSH with authenticated FrpX integration. Packages are added as builds finish."
+            if ($LASTEXITCODE) {
+              Start-Sleep -Seconds 5
+              gh release view $env:TAG --json tagName
+              if ($LASTEXITCODE) { throw 'Release unavailable' }
+            }
+          }
+          gh release upload $env:TAG $deb --clobber

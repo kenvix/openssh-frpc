@@ -1,4 +1,4 @@
-"""Build the native Ubuntu package from a staged MoeNetSSH installation."""
+"""Build a native Debian or Ubuntu package from a staged MoeNetSSH installation."""
 import os
 import re
 import shutil
@@ -10,8 +10,11 @@ stage, tag = Path(sys.argv[1]).resolve(), sys.argv[2]
 if not re.fullmatch(r"v[0-9]+\.[0-9]+p[0-9]+-moenet\.[0-9]+", tag):
     raise SystemExit("Expected vX.YpZ-moenet.N")
 arch = subprocess.check_output(["dpkg", "--print-architecture"], text=True).strip()
-release = subprocess.check_output(["lsb_release", "-rs"], text=True).strip()
-version = tag[1:] + "+ubuntu" + release
+os_info = dict(line.split("=", 1) for line in Path("/etc/os-release").read_text().splitlines()
+               if "=" in line and not line.startswith("#"))
+dist = os_info["ID"].strip('"')
+release = os_info["VERSION_ID"].strip('"')
+version = tag[1:] + "+" + dist + release
 here = Path(__file__).resolve().parent
 build = Path("moenetssh-deb").resolve()
 build.mkdir()
