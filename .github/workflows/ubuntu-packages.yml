@@ -1,0 +1,43 @@
+name: Ubuntu packages
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        required: true
+        description: Published MoeNetSSH tag
+        type: string
+permissions:
+  contents: write
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-22.04, platform: ubuntu22-amd64}
+          - {os: ubuntu-24.04, platform: linux-amd64}
+          - {os: ubuntu-24.04-arm, platform: linux-arm64}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package the published binaries
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:TAG -notmatch '^v[0-9]+\.[0-9]+p[0-9]+-moenet\.[0-9]+$') { throw 'Invalid release tag' }
+          sudo apt-get update -qq
+          sudo apt-get install -y dpkg-dev libldns-dev libfido2-dev libkrb5-dev libaudit-dev libedit-dev libpam0g-dev libselinux1-dev openssh-server
+          $asset = 'moenetssh-${{ matrix.platform }}.tar.gz'
+          gh release download $env:TAG --pattern $asset
+          New-Item -ItemType Directory package
+          tar -xzf $asset -C package
+          python3 packaging/build.py package $env:TAG
+          $deb = (Get-Item moenetssh_*.deb).FullName
+          sudo apt-get install -y $deb
+          dpkg-query -S /opt/moenetssh/sbin/sshd
+          /opt/moenetssh/sbin/sshd -V
+          sudo systemd-analyze verify moenetssh-direct.service moenetssh.service
+          gh release upload $env:TAG $deb --clobber

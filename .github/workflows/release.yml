@@ -43,7 +43,7 @@ jobs:
             $options += @("--with-ssl-dir=$ssl", '--with-privsep-user=_sshd')
           } else {
             sudo apt-get update -qq
-            sudo apt-get install -y libssl-dev zlib1g-dev autoconf automake openssh-server libfido2-dev libpam0g-dev libkrb5-dev libselinux1-dev libaudit-dev libedit-dev libldns-dev pkg-config
+            sudo apt-get install -y libssl-dev zlib1g-dev autoconf automake openssh-server libfido2-dev libpam0g-dev libkrb5-dev libselinux1-dev libaudit-dev libedit-dev libldns-dev pkg-config dpkg-dev
             $options += @('--with-kerberos5=/usr','--with-selinux','--with-audit=linux')
             $required += @('USE_LINUX_AUDIT','WITH_SELINUX')
             sudo install -d -m 0755 /run/sshd
@@ -64,10 +64,23 @@ jobs:
           Copy-Item sk-libfido2.* -Destination "$dest/opt/moenetssh/libexec"
           Copy-Item LICENCE,FRPX.md -Destination $dest
           tar -czf moenetssh-${{ matrix.platform }}.tar.gz -C $dest .
+      - name: Build and test the Ubuntu package
+        if: runner.os == 'Linux' && startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python3 packaging/build.py package $env:GITHUB_REF_NAME
+          $deb = (Get-Item moenetssh_*.deb).FullName
+          sudo apt-get install -y $deb
+          dpkg-query -S /opt/moenetssh/sbin/sshd
+          /opt/moenetssh/sbin/sshd -V
+          sudo systemd-analyze verify moenetssh-direct.service moenetssh.service
       - uses: actions/upload-artifact@v4
         with:
           name: moenetssh-${{ matrix.platform }}
-          path: moenetssh-*.tar.gz
+          path: |
+            moenetssh-*.tar.gz
+            moenetssh_*.deb
           if-no-files-found: error
       - name: Publish this platform
         if: startsWith(github.ref, 'refs/tags/v')
@@ -86,4 +99,5 @@ jobs:
               if ($LASTEXITCODE) { throw 'Release unavailable' }
             }
           }
-          gh release upload $tag moenetssh-${{ matrix.platform }}.tar.gz --clobber
+          $assets = (Get-ChildItem -File -Path 'moenetssh-*.tar.gz','moenetssh_*.deb').FullName
+          gh release upload $tag @assets --clobber

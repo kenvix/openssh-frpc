@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    if [ -n "${2:-}" ]; then
+        for unit in moenetssh-direct.service moenetssh.service; do
+            if systemctl is-active --quiet "$unit"; then
+                systemctl reload "$unit"
+            fi
+        done
+    fi
+fi

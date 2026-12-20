@@ -4,9 +4,22 @@ MoeNetSSH 基于 Portable OpenSSH 10.6p2，配合 FrpX 1.3.0 使用。Linux 软�
 
 两个平台均编译 OpenSSL、zlib、PAM、Kerberos 5、GSSAPI、PKCS#11、内置和独立 FIDO2 提供程序、libedit 与 ldns。请安装相应的运行库。
 
+## Ubuntu 安装与升级
+
+从 Release 选择匹配 Ubuntu 版本和 CPU 架构的 `.deb`。在文件所在目录执行 `sudo apt install ./moenetssh_版本_架构.deb`。升级时指定新版本的文件即可。可用 `dpkg-query -W moenetssh` 查看已安装的版本。
+
+软件包将程序安装到 `/opt/moenetssh`，服务单元安装到 `/usr/lib/systemd/system`。系统的 openssh-server 提供 PAM 配置和特权分离账户。管理员在 `/etc/moenetssh` 维护本站配置，示例位于 `/usr/share/doc/moenetssh/examples`。安装时保留原 SSH 服务，不自动启用新监听端口。升级时仅重新加载正在运行的 MoeNetSSH 服务。
+
+| 服务 | 配置 | 用途 |
+| --- | --- | --- |
+| moenetssh-direct.service | /etc/moenetssh/direct.conf | 使用系统提供的对端地址 |
+| moenetssh.service | /etc/moenetssh/sshd_config | 查询 frpc 转发连接的来源地址 |
+
+替换直连服务前，先在独立端口验证主机密钥、用户权限和登录，并准备定时回退。确认原管理端口可以重新登录后，再停用原有的 ssh.service 和 ssh.socket。卸载前请先恢复可用的管理入口。
+
 ## 配置专用监听端口
 
-将压缩包解压到暂存目录，检查配置后，将其中的 `opt/moenetssh` 和 `etc/moenetssh` 分别安装到对应目录。请保留原有 SSH 管理入口。压缩包不含主机密钥。请生成专用主机密钥，在独立的 sshd 配置中指定以下选项。
+如使用 tar.gz 发行包，请将压缩包解压到暂存目录，检查配置后，将其中的 `opt/moenetssh` 和 `etc/moenetssh` 分别安装到对应目录。请保留原有 SSH 管理入口。压缩包不含主机密钥。请生成专用主机密钥，在独立的 sshd 配置中指定以下选项。
 
 ```text
 ListenAddress 127.0.0.1

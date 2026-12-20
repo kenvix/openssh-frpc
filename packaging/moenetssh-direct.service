@@ -1,0 +1,18 @@
+[Unit]
+Description=MoeNetSSH direct access
+After=network.target
+ConditionPathExists=/etc/moenetssh/direct.conf
+
+[Service]
+Type=simple
+ExecStartPre=/usr/bin/install -d -o root -g root -m 0755 /run/sshd
+ExecStartPre=/opt/moenetssh/sbin/sshd -t -f /etc/moenetssh/direct.conf
+ExecStart=/opt/moenetssh/sbin/sshd -D -e -f /etc/moenetssh/direct.conf
+ExecReload=/opt/moenetssh/sbin/sshd -t -f /etc/moenetssh/direct.conf
+ExecReload=/bin/kill -HUP $MAINPID
+KillMode=process
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
